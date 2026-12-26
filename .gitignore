@@ -1,0 +1,20 @@
+# python
+__pycache__/
+*.py[cod]
+.venv/
+.env
+*.log
+.pytest_cache/
+backups/
+
+# node
+node_modules/
+dist/
+.vite/
+*.tsbuildinfo
+
+# os / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
