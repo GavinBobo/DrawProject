@@ -11,7 +11,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
 from app.errors import AppError, conflict, invalid, not_found
-from app.models import Activity, Edge, MainPath, MainPathNode, Node, Project, ProjectMember, User
+from app.models import (
+    Activity,
+    Edge,
+    MainPath,
+    MainPathNode,
+    Node,
+    Notification,
+    Project,
+    ProjectMember,
+    User,
+)
 from app.schemas import (
     EdgeCreate,
     MainPathOut,
@@ -155,6 +165,7 @@ def project_out(project: Project, role: str | None = None) -> ProjectOut:
         graph_version=project.graph_version,
         archived_at=project.archived_at,
         created_at=project.created_at,
+        calendar=project.calendar or {},
         role=role,
     )
 
@@ -320,7 +331,30 @@ async def update_node(
                 before={k: before.get(k) for k in changed},
                 after={k: _jsonable(getattr(node, k)) for k in changed},
             )
+            if "assignee_id" in changed and node.assignee_id and node.assignee_id != getattr(
+                actor, "id", None
+            ):
+                await notify_assignment(session, project, actor, node)
     return node
+
+
+async def notify_assignment(
+    session: AsyncSession, project: Project, actor: User | None, node: Node
+) -> None:
+    """有人把任务指派给你时，发一条站内通知（邮件由调用方按需补发）。"""
+    actor_name = actor.display_name if actor else "系统"
+    session.add(
+        Notification(
+            user_id=node.assignee_id,
+            project_id=project.id,
+            kind="assign",
+            title=f"{actor_name} 把「{node.title}」指派给了你",
+            body=f"{project.name} · {node.start_date or '未排期'} ~ {node.end_date or '未排期'}",
+            link=f"{settings.web_base_url}/?project={project.id}&node={node.id}",
+            entity_type="node",
+            entity_id=node.id,
+        )
+    )
 
 
 def NodeUpdateFields() -> tuple[str, ...]:

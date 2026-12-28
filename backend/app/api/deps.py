@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import Depends, Request
+from fastapi import Depends, Header, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,6 +10,25 @@ from app.errors import forbidden, not_found
 from app.models import Project, ProjectMember, User
 
 ROLE_LEVEL = {"viewer": 1, "editor": 2, "owner": 3}
+
+
+async def base_version(
+    x_pfb_base_version: int | None = Header(default=None, alias="X-PFB-Base-Version"),
+) -> int | None:
+    """客户端读到的项目图版本；没带就跳过冲突校验（老客户端仍可用）。"""
+    return x_pfb_base_version
+
+
+def ensure_version(project, base: int | None) -> None:
+    """写操作前比对版本：别人已经改过就报 409，别让后写者静默覆盖。"""
+    if base is None:
+        return
+    if base != project.graph_version:
+        from app.errors import conflict
+
+        raise conflict(
+            "CONFLICT", "项目已被其他人修改，请刷新后重试", {"graph_version": project.graph_version}
+        )
 
 
 def _bearer(request: Request) -> str | None:

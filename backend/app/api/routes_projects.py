@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user, require_project
 from app.db import get_session
 from app.errors import invalid, not_found
-from app.models import Edge, Node, Project, ProjectMember, User
+from app.models import Edge, Node, Page, Project, ProjectMember, User
 from app.schemas import EdgeOut, GraphOut, ProjectCreate, ProjectOut, ProjectUpdate
 from app.services import graph as graph_service
 
@@ -40,6 +40,18 @@ async def scaffold_project(
     )
     session.add(project)
     session.add(ProjectMember(project_id=project.id, user_id=user.id, role="owner"))
+    await session.flush()
+    # 每个项目默认带一个看板页，它就是底部标签栏的第一页（先 flush 项目，保证外键顺序）
+    session.add(
+        Page(
+            project_id=project.id,
+            kind="board",
+            title="看板",
+            sort_key=0,
+            content={},
+            created_by=user.id,
+        )
+    )
     await session.flush()
 
     start_node = Node(

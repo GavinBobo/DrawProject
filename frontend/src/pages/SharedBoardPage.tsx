@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import DetailDrawer from "../components/DetailDrawer";
+import DocPage from "../components/DocPage";
 import GraphCanvas from "../components/GraphCanvas";
+import PageTabs from "../components/PageTabs";
+const SheetPage = lazy(() => import("../components/SheetPage"));
 import Timeline from "../components/Timeline";
-import type { Activity, GraphResponse, TimelineResponse } from "../types";
+import type { Activity, GraphResponse, PageDetail, PageMeta, TimelineResponse } from "../types";
 import { computeLayout } from "../utils/layout";
 import { splitHeightStyle, type TimelineLayout } from "../utils/split";
 
@@ -21,6 +24,36 @@ export default function SharedBoardPage({ token }: { token: string }) {
   const [autoHeight, setAutoHeight] = useState(320);
   const [ganttMode, setGanttMode] = useState<"lane" | "hierarchy">("lane");
   const [error, setError] = useState<string | null>(null);
+  const [pages, setPages] = useState<PageMeta[]>([]);
+  const [activePageId, setActivePageId] = useState<string | null>(null);
+  const [pageDetail, setPageDetail] = useState<PageDetail | null>(null);
+
+  useEffect(() => {
+    api
+      .getSharedPages(token)
+      .then((list) => {
+        setPages(list);
+        setActivePageId((prev) => prev ?? list[0]?.id ?? null);
+      })
+      .catch(() => setPages([]));
+  }, [token]);
+
+  const activePage = pages.find((page) => page.id === activePageId) ?? null;
+
+  useEffect(() => {
+    if (!activePage || activePage.kind === "board") {
+      setPageDetail(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .getSharedPage(token, activePage.id)
+      .then((detail) => !cancelled && setPageDetail(detail))
+      .catch(() => !cancelled && setPageDetail(null));
+    return () => {
+      cancelled = true;
+    };
+  }, [token, activePage]);
 
   useEffect(() => {
     api
@@ -73,7 +106,32 @@ export default function SharedBoardPage({ token }: { token: string }) {
   }
 
   return (
-    <div className="board">
+    <div className="workspace">
+      <div className="workspace-body">
+        {activePage && activePage.kind !== "board" ? (
+          pageDetail ? (
+            activePage.kind === "doc" ? (
+              <DocPage page={pageDetail} canEdit={false} readOnlyHint="只读分享" />
+            ) : (
+              <Suspense
+                fallback={
+                  <div className="board loading">
+                    <div className="spinner" />
+                    正在加载表格…
+                  </div>
+                }
+              >
+                <SheetPage page={pageDetail} canEdit={false} readOnlyHint="只读分享" />
+              </Suspense>
+            )
+          ) : (
+            <div className="board loading">
+              <div className="spinner" />
+              正在打开「{activePage.title}」…
+            </div>
+          )
+        ) : (
+        <div className="board">
       <header className="topbar">
         <h1 className="project-title">{graph.project.name}</h1>
         <span className="readonly-badge">只读分享</span>
@@ -180,6 +238,21 @@ export default function SharedBoardPage({ token }: { token: string }) {
           />
         )}
       </div>
+        </div>
+        )}
+      </div>
+      {pages.length > 1 && (
+        <PageTabs
+          pages={pages}
+          activeId={activePageId}
+          canEdit={false}
+          onSelect={setActivePageId}
+          onCreate={() => {}}
+          onRename={() => {}}
+          onDelete={() => {}}
+          onMove={() => {}}
+        />
+      )}
     </div>
   );
 }

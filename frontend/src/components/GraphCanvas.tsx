@@ -309,13 +309,33 @@ function GraphCanvasInner({
           style: {},
         };
         if (edge.edge_type === "flow") {
-          base.style = { stroke: "#5b8def", strokeWidth: 2, opacity: 0.9 };
-          base.markerEnd = { type: "arrowclosed", color: "#5b8def", width: 16, height: 16 };
+          base.style = { stroke: "var(--edge-flow)", strokeWidth: 2, opacity: 0.9 };
+          base.markerEnd = {
+            type: "arrowclosed",
+            color: "var(--edge-flow)",
+            width: 16,
+            height: 16,
+          };
         } else if (edge.edge_type === "ownership") {
-          base.style = { stroke: "#22c55e", strokeWidth: 1.4, strokeDasharray: "1 0", opacity: 0.75 };
+          base.style = {
+            stroke: "var(--edge-ownership)",
+            strokeWidth: 1.4,
+            strokeDasharray: "1 0",
+            opacity: 0.75,
+          };
         } else {
-          base.style = { stroke: "#94a3b8", strokeWidth: 1.2, strokeDasharray: "5 5", opacity: 0.7 };
-          base.markerEnd = { type: "arrowclosed", color: "#94a3b8", width: 12, height: 12 };
+          base.style = {
+            stroke: "var(--edge-reference)",
+            strokeWidth: 1.2,
+            strokeDasharray: "5 5",
+            opacity: 0.7,
+          };
+          base.markerEnd = {
+            type: "arrowclosed",
+            color: "var(--edge-reference)",
+            width: 12,
+            height: 12,
+          };
         }
         if (highlighted.has(edge.source_id) && highlighted.has(edge.target_id)) {
           base.style = { ...base.style, strokeWidth: 3.2, opacity: 1 };
@@ -455,7 +475,7 @@ function GraphCanvasInner({
         proOptions={{ hideAttribution: true }}
         defaultEdgeOptions={{ type: "smoothstep" }}
       >
-        <Background gap={22} size={1} color="#1e293b" />
+        <Background gap={22} size={1} color="var(--grid-dot)" />
         <Controls showInteractive={false} />
       </ReactFlow>
       <div className="canvas-legend">

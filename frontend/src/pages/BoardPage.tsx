@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { api, ApiError } from "../api";
+import { api, ApiError, setBaseVersion } from "../api";
 import DetailDrawer from "../components/DetailDrawer";
 import GraphCanvas from "../components/GraphCanvas";
+import NotificationBell from "../components/NotificationBell";
 import Timeline from "../components/Timeline";
 import type {
   Activity,
   BatchOp,
+  BaselineDetail,
+  BaselineMeta,
   EdgeType,
   GraphEdge,
   GraphNode,
   GraphResponse,
+  Schedule,
   TimelineResponse,
 } from "../types";
 import { overlaps, parseDate } from "../utils/date";
@@ -20,6 +24,8 @@ import { indentTarget, outdentTarget } from "../utils/tree";
 interface Props {
   projectId: string;
   onExit: () => void;
+  /** 从通知/邮件深链进来时，打开并定位到这个节点 */
+  initialNodeId?: string | null;
 }
 
 interface HistoryEntry {
@@ -65,7 +71,7 @@ function edgePayload(edge: GraphEdge) {
   };
 }
 
-export default function BoardPage({ projectId, onExit }: Props) {
+export default function BoardPage({ projectId, onExit, initialNodeId }: Props) {
   const [graph, setGraph] = useState<GraphResponse | null>(null);
   const [timeline, setTimeline] = useState<TimelineResponse | null>(null);
   const [activities, setActivities] = useState<Activity[]>([]);
@@ -96,6 +102,12 @@ export default function BoardPage({ projectId, onExit }: Props) {
     return savedRatio >= 0.18 && savedRatio <= 0.55 ? "custom" : "auto";
   });
   const [autoHeight, setAutoHeight] = useState(320);
+  const [schedule, setSchedule] = useState<Schedule | null>(null);
+  const [baselines, setBaselines] = useState<BaselineMeta[]>([]);
+  const [baseline, setBaseline] = useState<BaselineDetail | null>(null);
+  const [workdays, setWorkdays] = useState<number[]>([1, 2, 3, 4, 5]);
+  const [holidays, setHolidays] = useState<string[]>([]);
+  const [holidayDraft, setHolidayDraft] = useState("");
   const [ganttMode, setGanttModeState] = useState<"lane" | "hierarchy">(() =>
     localStorage.getItem("pfb:ganttMode") === "hierarchy" ? "hierarchy" : "lane",
   );
@@ -149,24 +161,12 @@ export default function BoardPage({ projectId, onExit }: Props) {
     window.setTimeout(() => setToast(null), 3600);
   }, []);
 
-  /** 统一的错误出口：项目没了/没权限时切到失效页，避免"僵尸画布"继续可点 */
-  const fail = useCallback(
-    (error: unknown) => {
-      const apiError = error as ApiError;
-      if (apiError?.code === "NOT_FOUND" || apiError?.code === "FORBIDDEN") {
-        setProjectGone(apiError.message || "项目不存在或没有权限");
-        return;
-      }
-      notify(apiError?.message || (error as Error)?.message || "操作失败", "error");
-    },
-    [notify],
-  );
-
   const reload = useCallback(async () => {
     try {
       setSyncState("busy");
       const next = await api.getGraph(projectId);
       setGraph(next);
+      setBaseVersion(next.graph_version);
       setSyncState("idle");
     } catch (error) {
       setSyncState("error");
@@ -178,9 +178,62 @@ export default function BoardPage({ projectId, onExit }: Props) {
     }
   }, [projectId, notify]);
 
+  /** 统一的错误出口：项目没了/没权限时切到失效页，避免"僵尸画布"继续可点 */
+  const fail = useCallback(
+    (error: unknown) => {
+      const apiError = error as ApiError;
+      if (apiError?.code === "NOT_FOUND" || apiError?.code === "FORBIDDEN") {
+        setProjectGone(apiError.message || "项目不存在或没有权限");
+        return;
+      }
+      // 别人刚改过：提示并自动拉回最新版本，避免用旧数据继续覆盖
+      if (apiError?.code === "CONFLICT") {
+        notify("有人刚改过这个项目，已为你刷新到最新，请重试刚才的操作", "error");
+        void reload();
+        return;
+      }
+      notify(apiError?.message || (error as Error)?.message || "操作失败", "error");
+    },
+    [notify, reload],
+  );
+
   useEffect(() => {
     void reload();
   }, [reload]);
+
+  /** 关键路径：图变了就重算，顺带把工作日历同步到设置面板 */
+  useEffect(() => {
+    if (!graph) return;
+    const calendar = graph.project.calendar ?? { workdays: [1, 2, 3, 4, 5], holidays: [] };
+    if (calendar.workdays?.length) setWorkdays(calendar.workdays);
+    setHolidays(calendar.holidays ?? []);
+    let cancelled = false;
+    api
+      .getSchedule(projectId)
+      .then((data) => !cancelled && setSchedule(data))
+      .catch(() => !cancelled && setSchedule(null));
+    api
+      .listBaselines(projectId)
+      .then((list) => !cancelled && setBaselines(list))
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [graph, projectId]);
+
+  /** 深链（通知/邮件）进来时，定位到指定节点并打开详情 */
+  const deepLinkDone = useRef(false);
+  useEffect(() => {
+    if (!graph || !initialNodeId || deepLinkDone.current) return;
+    const hit = graph.nodes.find((node) => node.id === initialNodeId);
+    if (!hit) return;
+    deepLinkDone.current = true;
+    selectNode(hit.id);
+    setOpenId(hit.id);
+    setFocusRequest({ id: hit.id, token: Date.now() });
+    // selectNode 是稳定引用，这里只在图加载后跑一次
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [graph, initialNodeId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -569,6 +622,47 @@ export default function BoardPage({ projectId, onExit }: Props) {
       fail(error);
     }
   }, [projectId, settingsDraft, reload, notify]);
+
+  const saveCalendar = useCallback(async () => {
+    try {
+      await api.updateCalendar(projectId, { workdays: [...workdays].sort(), holidays });
+      await reload();
+      notify("工作日历已更新，关键路径已重算");
+    } catch (error) {
+      fail(error);
+    }
+  }, [projectId, workdays, holidays, reload, notify, fail]);
+
+  const saveBaseline = useCallback(async () => {
+    try {
+      const created = await api.createBaseline(projectId);
+      setBaselines((prev) => [created, ...prev]);
+      notify(`基线「${created.name}」已保存（${created.count} 个任务）`);
+    } catch (error) {
+      fail(error);
+    }
+  }, [projectId, notify, fail]);
+
+  const toggleBaseline = useCallback(
+    async (baselineId?: string) => {
+      try {
+        if (baseline && (!baselineId || baseline.id === baselineId)) {
+          setBaseline(null);
+          return;
+        }
+        const target = baselineId ?? baselines[0]?.id;
+        if (!target) {
+          notify("还没有基线，先在项目设置里保存一条", "error");
+          return;
+        }
+        const detail = await api.getBaseline(projectId, target);
+        setBaseline(detail);
+      } catch (error) {
+        fail(error);
+      }
+    },
+    [baseline, baselines, projectId, notify, fail],
+  );
 
   const deleteProject = useCallback(async () => {
     try {
@@ -1161,6 +1255,14 @@ export default function BoardPage({ projectId, onExit }: Props) {
         >
           ↷
         </button>
+        <button
+          className="icon-btn"
+          title="全局搜索（Ctrl / ⌘ + K）"
+          onClick={() => window.dispatchEvent(new Event("pfb:open-palette"))}
+        >
+          ⌘K
+        </button>
+        <NotificationBell />
       </header>
 
       <div className="main-paths">
@@ -1169,7 +1271,7 @@ export default function BoardPage({ projectId, onExit }: Props) {
           <div
             key={path.id}
             className={`mp-chip ${focusPathId === path.id ? "active" : ""}`}
-            style={{ borderColor: path.color, color: focusPathId === path.id ? "#0b1220" : path.color, background: focusPathId === path.id ? path.color : "transparent" }}
+            style={{ borderColor: path.color, color: focusPathId === path.id ? "var(--on-color)" : path.color, background: focusPathId === path.id ? path.color : "transparent" }}
           >
             <button onClick={() => setFocusPathId(focusPathId === path.id ? null : path.id)}>
               {path.name}
@@ -1263,6 +1365,11 @@ export default function BoardPage({ projectId, onExit }: Props) {
           ganttMode={ganttMode}
           onGanttMode={setGanttMode}
           expanded={layoutMode === "full"}
+          schedule={schedule}
+          baseline={baseline}
+          comparingBaseline={!!baseline}
+          baselineLabel={baseline?.name ?? baselines[0]?.name ?? null}
+          onToggleBaseline={() => void toggleBaseline()}
         />
       </div>
       <div className="splitter" onMouseDown={startResize} title="拖拽调整上下比例">
@@ -1543,6 +1650,115 @@ export default function BoardPage({ projectId, onExit }: Props) {
                   {deleteArmed ? "确认删除（不可恢复）" : "删除项目"}
                 </button>
               )}
+            </div>
+
+            <div className="share-block">
+              <h4>工作日历</h4>
+              <p className="muted tiny">工期、浮动时间和关键路径都按工作日折算；周末和节假日不计入。</p>
+              <div className="workday-row">
+                {["一", "二", "三", "四", "五", "六", "日"].map((label, index) => {
+                  const value = index + 1;
+                  const on = workdays.includes(value);
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      className={`workday-chip ${on ? "on" : ""}`}
+                      disabled={!canEdit}
+                      onClick={() =>
+                        setWorkdays((prev) =>
+                          on ? prev.filter((day) => day !== value) : [...prev, value],
+                        )
+                      }
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="holiday-row">
+                <input
+                  type="date"
+                  value={holidayDraft}
+                  disabled={!canEdit}
+                  onChange={(event) => setHolidayDraft(event.target.value)}
+                />
+                <button
+                  className="ghost-btn sm"
+                  disabled={!canEdit || !holidayDraft}
+                  onClick={() => {
+                    setHolidays((prev) => Array.from(new Set([...prev, holidayDraft])).sort());
+                    setHolidayDraft("");
+                  }}
+                >
+                  加节假日
+                </button>
+                {canEdit && (
+                  <button className="primary-btn sm" onClick={() => void saveCalendar()}>
+                    保存日历
+                  </button>
+                )}
+              </div>
+              <div className="holiday-list">
+                {holidays.map((day) => (
+                  <span key={day} className="holiday-tag">
+                    {day.slice(5)}
+                    {canEdit && (
+                      <button
+                        type="button"
+                        onClick={() => setHolidays((prev) => prev.filter((item) => item !== day))}
+                        title="移除"
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </span>
+                ))}
+                {holidays.length === 0 && <span className="muted tiny">没有额外节假日</span>}
+              </div>
+            </div>
+
+            <div className="share-block">
+              <h4>基线</h4>
+              <p className="muted tiny">
+                保存当前排期作为基线，之后就能在时间轴上对比「计划 vs 实际」，看哪些任务被拖了。
+              </p>
+              {canEdit && (
+                <button className="ghost-btn sm" onClick={() => void saveBaseline()}>
+                  保存当前为基线
+                </button>
+              )}
+              <ul className="share-list">
+                {baselines.map((item) => (
+                  <li key={item.id}>
+                    <span className="ellipsis">
+                      {item.name} · {item.count} 项
+                    </span>
+                    <span className="muted tiny">{item.created_at.slice(5, 10)}</span>
+                    <button className="ghost-btn sm" onClick={() => void toggleBaseline(item.id)}>
+                      {baseline?.id === item.id ? "隐藏" : "对比"}
+                    </button>
+                    {canEdit && (
+                      <button
+                        className="icon-btn danger"
+                        title="删除基线"
+                        onClick={async () => {
+                          try {
+                            await api.deleteBaseline(projectId, item.id);
+                            setBaselines((prev) => prev.filter((row) => row.id !== item.id));
+                            if (baseline?.id === item.id) setBaseline(null);
+                          } catch (error) {
+                            fail(error);
+                          }
+                        }}
+                      >
+                        ✕
+                      </button>
+                    )}
+                  </li>
+                ))}
+                {baselines.length === 0 && <li className="muted tiny">还没有基线</li>}
+              </ul>
             </div>
 
             <div className="share-block">

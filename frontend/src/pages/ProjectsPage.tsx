@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, setToken } from "../api";
+import NotificationBell from "../components/NotificationBell";
+import ThemeToggle from "../components/ThemeToggle";
+import WorkbenchPanel from "../components/WorkbenchPanel";
 import type { Project, User } from "../types";
 
 const TEMPLATES: { label: string; lanes: string[] }[] = [
@@ -15,7 +18,7 @@ export default function ProjectsPage({
   onLogout,
 }: {
   user: User;
-  onOpen: (projectId: string) => void;
+  onOpen: (projectId: string, canEdit: boolean) => void;
   onLogout: () => void;
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -50,7 +53,7 @@ export default function ProjectsPage({
         end_date: endDate || null,
         template_lanes: TEMPLATES[templateIndex].lanes,
       });
-      onOpen(graph.project.id);
+      onOpen(graph.project.id, true);
     } catch (err) {
       setError((err as Error).message);
     }
@@ -67,6 +70,16 @@ export default function ProjectsPage({
           </div>
         </div>
         <div className="spacer" />
+        <button
+          type="button"
+          className="ghost-btn sm"
+          onClick={() => window.dispatchEvent(new Event("pfb:open-palette"))}
+          title="全局搜索（Ctrl / ⌘ + K）"
+        >
+          ⌘K 搜索
+        </button>
+        <NotificationBell />
+        <ThemeToggle />
         <span className="user-chip" style={{ borderColor: user.avatar_color }}>
           <span className="avatar" style={{ background: user.avatar_color }}>
             {user.display_name.slice(0, 1)}
@@ -84,7 +97,8 @@ export default function ProjectsPage({
         </button>
       </header>
 
-      <div className="projects-grid">
+      <div className="projects-body">
+        <div className="projects-grid">
         <form className="create-card" onSubmit={create}>
           <h3>新建项目</h3>
           <label className="field">
@@ -128,7 +142,7 @@ export default function ProjectsPage({
           <button
             key={project.id}
             className={`project-card ${project.archived_at ? "archived" : ""}`}
-            onClick={() => onOpen(project.id)}
+            onClick={() => onOpen(project.id, project.role !== "viewer")}
           >
             <div className="project-card-head">
               <h3>{project.name}</h3>
@@ -153,6 +167,8 @@ export default function ProjectsPage({
             </div>
           </button>
         ))}
+        </div>
+        <WorkbenchPanel />
       </div>
     </div>
   );

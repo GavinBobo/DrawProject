@@ -51,6 +51,10 @@ class Project(Base):
     timezone: Mapped[str] = mapped_column(String(64), default="Asia/Shanghai")
     owner_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), index=True)
     graph_version: Mapped[int] = mapped_column(Integer, default=1)
+    # 工作日历：{"workdays": [1,2,3,4,5], "holidays": ["2026-10-01"]}，1=周一 … 7=周日
+    calendar: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, default=lambda: {"workdays": [1, 2, 3, 4, 5], "holidays": []}
+    )
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
@@ -238,3 +242,111 @@ class Attachment(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class Page(Base):
+    """项目里的一个「工作表」：看板 / 在线文档 / 在线表格，对应底部标签页。"""
+
+    __tablename__ = "pages"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16), default="doc")
+    title: Mapped[str] = mapped_column(String(120))
+    sort_key: Mapped[int] = mapped_column(Integer, default=1024)
+    # 文档存 Tiptap JSON，表格存 Univer 工作簿快照，看板页留空
+    content: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    __table_args__ = (
+        CheckConstraint("kind IN ('board','doc','sheet')", name="ck_page_kind"),
+        Index("ix_pages_project_sort", "project_id", "sort_key"),
+    )
+
+
+class Comment(Base):
+    """节点 / 页面上的评论。entity_type 决定挂在哪：node 或 page。"""
+
+    __tablename__ = "comments"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    entity_type: Mapped[str] = mapped_column(String(8))
+    entity_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    author_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    body: Mapped[str] = mapped_column(Text)
+    # 被 @ 的用户 id 列表（字符串形式存，方便直接回显）
+    mentions: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint("entity_type IN ('node','page')", name="ck_comment_entity"),
+        Index("ix_comments_entity", "entity_type", "entity_id", "created_at"),
+    )
+
+
+class Notification(Base):
+    """站内通知：@ 提及、评论、任务指派。"""
+
+    __tablename__ = "notifications"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(16), default="comment")
+    title: Mapped[str] = mapped_column(String(200))
+    body: Mapped[str] = mapped_column(String(500), default="")
+    link: Mapped[str] = mapped_column(String(300), default="")
+    entity_type: Mapped[str] = mapped_column(String(8), default="node")
+    entity_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
+    read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    mailed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )
+
+    __table_args__ = (
+        CheckConstraint(
+            "kind IN ('comment','mention','assign')", name="ck_notification_kind"
+        ),
+        Index("ix_notifications_user_unread", "user_id", "read_at", "created_at"),
+    )
+
+
+class Baseline(Base):
+    """基线快照：某一时刻所有任务的计划起止，用来做「计划 vs 实际」对比。"""
+
+    __tablename__ = "baselines"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=new_uuid)
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(80), default="基线")
+    created_by: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    # [{"node_id": "...", "title": "...", "start": "...", "end": "..."}]
+    items: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), index=True
+    )

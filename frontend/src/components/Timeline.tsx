@@ -1,6 +1,21 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { GraphEdge, GraphNode, TimelineItem, TimelineResponse } from "../types";
-import { diffDays, parseDate, shiftRange, toISODate, todayUTC } from "../utils/date";
+import type {
+  BaselineDetail,
+  GraphEdge,
+  GraphNode,
+  Schedule,
+  TimelineItem,
+  TimelineResponse,
+} from "../types";
+import {
+  addDays,
+  diffDays,
+  monthLabel,
+  parseDate,
+  shiftRange,
+  toISODate,
+  todayUTC,
+} from "../utils/date";
 import type { TimelineLayout } from "../utils/split";
 import { buildTaskHierarchy, keepLaneIds, summarizeLane } from "../utils/timelineView";
 
@@ -14,9 +29,21 @@ const GRAIN_LABEL: Record<"month" | "week" | "day", string> = {
   day: "日",
 };
 const GRAIN_TITLE: Record<"month" | "week" | "day", string> = {
-  month: "按月查看：每格一个月",
-  week: "按周查看：每格一周",
-  day: "按日查看：每格一天",
+  month: "总览：每格一个月，一屏看完整段工期",
+  week: "标准：每格一周，看季度节奏",
+  day: "明细：每格一天，看具体哪天做什么",
+};
+/** 每种粒度下「一格」的宽度：月=总览（窄列、看全局），日=明细（宽列、看细节） */
+const CELL_WIDTH: Record<"month" | "week" | "day", number> = {
+  month: 168,
+  week: 92,
+  day: 40,
+};
+/** 一格平均折合多少天，用来把格宽换算成「每天多少像素」 */
+const DAYS_PER_CELL: Record<"month" | "week" | "day", number> = {
+  month: 30.44,
+  week: 7,
+  day: 1,
 };
 
 interface DragState {
@@ -26,6 +53,16 @@ interface DragState {
   baseStart: Date;
   baseEnd: Date;
   delta: number;
+}
+
+/** 表头一格：可点击筛选一个时间区间 */
+interface HeadCell {
+  key: string;
+  label: string;
+  start: string;
+  end: string;
+  total?: number;
+  done?: number;
 }
 
 interface Props {
@@ -58,6 +95,13 @@ interface Props {
   onAutoHeight?: (height: number) => void;
   /** 是否已展开到满屏 */
   expanded: boolean;
+  /** 关键路径 / 浮动时间（null 表示还没算或没有排期任务） */
+  schedule?: Schedule | null;
+  /** 用来对比的基线快照 */
+  baseline?: BaselineDetail | null;
+  comparingBaseline?: boolean;
+  baselineLabel?: string | null;
+  onToggleBaseline?: () => void;
 }
 
 export default function Timeline({
@@ -86,12 +130,19 @@ export default function Timeline({
   onGanttMode,
   expanded,
   canEdit,
+  schedule,
+  baseline,
+  comparingBaseline,
+  baselineLabel,
+  onToggleBaseline,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
+  const lastAutoHeight = useRef(0);
   const [drag, setDrag] = useState<DragState | null>(null);
   const [zoom, setZoom] = useState(1);
-  const pxPerDay = (granularity === "month" ? 9 : granularity === "week" ? 26 : 48) * zoom;
+  /** 列宽由粒度决定，再按缩放倍数放大缩小 */
+  const pxPerDay = (CELL_WIDTH[granularity] / DAYS_PER_CELL[granularity]) * zoom;
 
   const rangeStart = parseDate(data?.range_start) ?? todayUTC();
   const rangeEnd = parseDate(data?.range_end) ?? todayUTC();
@@ -109,6 +160,38 @@ export default function Timeline({
   }, [data, mainLineOnly, mainLineIds]);
 
   const itemsById = useMemo(() => new Map(visibleItems.map((item) => [item.id, item])), [visibleItems]);
+
+  /** 关键路径与浮动时间：按节点 id 索引，方便渲染时直接取 */
+  const scheduleById = useMemo(() => {
+    const map = new Map<string, { float: number; critical: boolean; duration: number }>();
+    for (const item of schedule?.items ?? []) {
+      map.set(item.node_id, {
+        float: item.float,
+        critical: item.critical,
+        duration: item.duration,
+      });
+    }
+    return map;
+  }, [schedule]);
+
+  /** 基线：节点 id -> 计划起止 */
+  const baselineById = useMemo(() => {
+    const map = new Map<string, { start: string | null; end: string | null }>();
+    for (const item of baseline?.items ?? []) {
+      map.set(item.node_id, { start: item.start, end: item.end });
+    }
+    return map;
+  }, [baseline]);
+
+  /** 哪些列里有关键任务：折叠视图只显示列汇总条时也能看出红标 */
+  const criticalLanes = useMemo(() => {
+    const lanes = new Set<string>();
+    if (!schedule) return lanes;
+    for (const item of visibleItems) {
+      if (item.lane_id && scheduleById.get(item.id)?.critical) lanes.add(item.lane_id);
+    }
+    return lanes;
+  }, [schedule, visibleItems, scheduleById]);
 
   const laneRows = useMemo(() => {
     const byParent = new Map<string | null, GraphNode[]>();
@@ -270,9 +353,16 @@ export default function Timeline({
     if (layoutMode !== "auto" || !onAutoHeight) return;
     const measure = () => {
       const toolbarH = toolbarRef.current?.offsetHeight ?? 36;
-      const contentH = scrollRef.current?.scrollHeight ?? 0;
+      // 量内容本身（.timeline-inner），不能量滚动容器：没溢出时容器的
+      // scrollHeight 等于自身高度，会变成「每次 +8px 永远追不上」的死循环。
+      const inner = scrollRef.current?.firstElementChild as HTMLElement | null;
+      const contentH = inner ? inner.getBoundingClientRect().height : 0;
       const max = Math.max(240, Math.round(window.innerHeight * 0.62));
-      onAutoHeight(Math.min(Math.max(Math.ceil(toolbarH + contentH + 8), 160), max));
+      const next = Math.min(Math.max(Math.ceil(toolbarH + contentH + 20), 160), max);
+      if (Math.abs(next - lastAutoHeight.current) >= 1) {
+        lastAutoHeight.current = next;
+        onAutoHeight(next);
+      }
     };
     measure();
     const timer = window.setTimeout(measure, 30);
@@ -282,6 +372,68 @@ export default function Timeline({
       window.removeEventListener("resize", measure);
     };
   }, [layoutMode, onAutoHeight, displayRows, granularity, ganttMode, data]);
+
+  /**
+   * 表头层级：总是「月 → 周 → 日」的嵌套结构，按当前粒度决定露到哪一层。
+   *   月 → 只显示月；周 → 月 / 周；日 → 月 / 周 / 日。
+   * 最内层就是当前粒度的格子（可点击筛选、带完成数），上层的条带由内层格子归并而来。
+   */
+  const headBands = useMemo<HeadCell[][]>(() => {
+    const buckets = data?.buckets ?? [];
+    if (buckets.length === 0) return [];
+
+    const inner: HeadCell[] = buckets.map((bucket) => ({
+      key: bucket.key,
+      label: bucket.label,
+      start: bucket.start,
+      end: bucket.end,
+      total: bucket.total,
+      done: bucket.done,
+    }));
+    if (granularity === "month") return [inner];
+
+    /** 把连续、同组的格子合并成一条上层条带 */
+    const merge = (
+      cells: HeadCell[],
+      keyOf: (cell: HeadCell) => string,
+      labelOf: (cell: HeadCell) => string,
+    ): HeadCell[] => {
+      const merged: HeadCell[] = [];
+      for (const cell of cells) {
+        const key = keyOf(cell);
+        const last = merged[merged.length - 1];
+        if (last && last.key === key) {
+          last.end = cell.end;
+          continue;
+        }
+        merged.push({ key, label: labelOf(cell), start: cell.start, end: cell.end });
+      }
+      return merged;
+    };
+
+    const monthKey = (cell: HeadCell) => cell.start.slice(0, 7);
+    const monthText = (cell: HeadCell) => {
+      const day = parseDate(cell.start);
+      return day ? monthLabel(day.getUTCFullYear(), day.getUTCMonth() + 1) : cell.start.slice(0, 7);
+    };
+    /** 周一为一周起点，和甘特列按周切分保持一致 */
+    const weekStart = (iso: string) => {
+      const day = parseDate(iso);
+      if (!day) return iso;
+      return toISODate(addDays(day, -((day.getUTCDay() + 6) % 7)));
+    };
+    const weekText = (cell: HeadCell) => {
+      const day = parseDate(weekStart(cell.start));
+      return day ? `${day.getUTCMonth() + 1}/${day.getUTCDate()} 周` : cell.start;
+    };
+
+    if (granularity === "week") {
+      return [merge(inner, monthKey, monthText), inner];
+    }
+
+    const weeks = merge(inner, (cell) => weekStart(cell.start), weekText);
+    return [merge(weeks, monthKey, monthText), weeks, inner];
+  }, [data, granularity]);
 
   const today = todayUTC();
   const todayX = diffDays(today, rangeStart) * pxPerDay + PAD_PX;
@@ -389,6 +541,23 @@ export default function Timeline({
         >
           未排期 {unscheduledCount}
         </button>
+        {schedule && schedule.items.length > 0 && (
+          <span
+            className="chip critical-chip"
+            title={`关键路径上有 ${schedule.critical_ids.length} 个任务，整段工期约 ${schedule.workdays} 个工作日（按项目工作日历折算）`}
+          >
+            关键路径 {schedule.critical_ids.length} · {schedule.workdays} 个工作日
+          </span>
+        )}
+        {baselineLabel && onToggleBaseline && (
+          <button
+            className={`chip ${comparingBaseline ? "active" : ""}`}
+            onClick={onToggleBaseline}
+            title="在任务条上方显示基线（计划区间），对比计划与实际"
+          >
+            ◫ {baselineLabel}
+          </button>
+        )}
         <div className="seg layout-seg" role="group" aria-label="时间轴高度">
           <button
             className={layoutMode === "collapsed" ? "active" : ""}
@@ -421,51 +590,38 @@ export default function Timeline({
               {ganttMode === "hierarchy" ? "任务" : "阶段"}
             </div>
             <div className="timeline-head-bands" style={{ width: gridWidth }}>
-              <div className="band band-1">
-                <div className="band-spacer" style={{ width: PAD_PX }} />
-                {(data?.buckets ?? []).map((bucket) => (
-                  <div
-                    key={bucket.key}
-                    className={`band-cell ${isCurrent(bucket) ? "now" : ""}`}
-                    style={{ width: wFor(bucket.start, bucket.end) }}
-                    onClick={() => onSelectRange({ start: bucket.start, end: bucket.end })}
-                    title={`${bucket.label} · ${bucket.total} 个任务`}
-                  >
-                    {bucket.label}
-                    {bucket.total > 0 && (
-                      <span className="band-badge">
-                        {bucket.done}/{bucket.total}
-                      </span>
-                    )}
-                  </div>
-                ))}
-                <div className="band-spacer" style={{ width: PAD_PX }} />
-              </div>
-              {granularity !== "day" && (
-                <div className="band band-2">
+              {headBands.map((cells, depth) => (
+                <div key={`band-${depth}`} className={`band band-${depth + 1}`}>
                   <div className="band-spacer" style={{ width: PAD_PX }} />
-                  {(data?.buckets ?? []).flatMap((bucket) =>
-                    bucket.children.map((child) => (
+                  {cells.map((cell) => {
+                    const selected =
+                      activeRange?.start === cell.start && activeRange?.end === cell.end;
+                    return (
                       <div
-                        key={`${bucket.key}-${child.key}`}
-                        className={`band-cell small ${
-                          activeRange &&
-                          activeRange.start === child.start &&
-                          activeRange.end === child.end
-                            ? "active"
-                            : ""
-                        } ${isCurrent(child) ? "now" : ""}`}
-                        style={{ width: wFor(child.start, child.end) }}
-                        onClick={() => onSelectRange({ start: child.start, end: child.end })}
-                        title={`${child.label} · ${child.total} 个任务 / 完成 ${child.done}`}
+                        key={`${depth}-${cell.key}`}
+                        className={`band-cell ${depth > 0 ? "small" : ""} ${
+                          selected ? "active" : ""
+                        } ${isCurrent(cell) ? "now" : ""}`}
+                        style={{ width: wFor(cell.start, cell.end) }}
+                        onClick={() => onSelectRange({ start: cell.start, end: cell.end })}
+                        title={
+                          cell.total === undefined
+                            ? `${cell.label} · ${cell.start} ~ ${cell.end}`
+                            : `${cell.label} · ${cell.total} 个任务 / 完成 ${cell.done ?? 0}`
+                        }
                       >
-                        {child.label}
+                        {cell.label}
+                        {cell.total ? (
+                          <span className="band-badge">
+                            {cell.done}/{cell.total}
+                          </span>
+                        ) : null}
                       </div>
-                    )),
-                  )}
+                    );
+                  })}
                   <div className="band-spacer" style={{ width: PAD_PX }} />
                 </div>
-              )}
+              ))}
             </div>
           </div>
 
@@ -487,7 +643,7 @@ export default function Timeline({
                     className="lane-dot"
                     style={{
                       background:
-                        (row.kind === "lane" ? row.lane.color : row.item?.color) || "#4F86F7",
+                        (row.kind === "lane" ? row.lane.color : row.item?.color) || "var(--accent)",
                     }}
                   />
                   {row.kind === "task" && row.derived && (
@@ -533,15 +689,21 @@ export default function Timeline({
                     <div key={row.lane.id} className="timeline-row">
                       {summary && (
                         <button
-                          className={`timeline-bar summary ${selectedId === row.lane.id ? "selected" : ""}`}
+                          className={`timeline-bar summary ${
+                            selectedId === row.lane.id ? "selected" : ""
+                          } ${criticalLanes.has(row.lane.id) ? "critical" : ""}`}
                           style={{
                             left: xFor(summary.start),
                             width: wFor(summary.start, summary.end),
-                            background: row.lane.color ? `${row.lane.color}cc` : "#4F86F7cc",
+                            background: row.lane.color
+                              ? `${row.lane.color}cc`
+                              : "rgba(var(--accent-rgb), 0.8)",
                             height: barHeightFor(row.level),
                             top: barTopFor(barHeightFor(row.level)),
                           }}
-                          title={`${row.lane.title} · ${summary.done}/${summary.total} 完成（点击查看该列）`}
+                          title={`${row.lane.title} · ${summary.done}/${summary.total} 完成${
+                            criticalLanes.has(row.lane.id) ? " · 含关键任务" : ""
+                          }（点击查看该列）`}
                           onClick={() => onSelectTask(row.lane.id)}
                         >
                           <span className="ellipsis">
@@ -563,20 +725,56 @@ export default function Timeline({
                   if (drag.mode === "start") barWidth = Math.max(barWidth - preview * pxPerDay, 6);
                   if (drag.mode === "end") barWidth = Math.max(barWidth + preview * pxPerDay, 6);
                 }
+                const critical = scheduleById.get(item.id)?.critical ?? false;
+                const float = scheduleById.get(item.id)?.float ?? null;
+                const duration = scheduleById.get(item.id)?.duration ?? null;
+                const ghost = baselineById.get(item.id);
+                const ghostStart = ghost?.start ?? null;
+                const ghostEnd = ghost?.end ?? null;
+                const shiftDays =
+                  ghostEnd && ghostStart
+                    ? Math.round(
+                        (new Date(item.end).getTime() - new Date(ghostEnd).getTime()) / 86_400_000,
+                      )
+                    : null;
                 return (
                   <div key={item.id} className="timeline-row">
+                    {ghostStart && ghostEnd && (
+                      <span
+                        className="baseline-bar"
+                        style={{ left: xFor(ghostStart), width: wFor(ghostStart, ghostEnd) }}
+                        title={`基线：${ghostStart} ~ ${ghostEnd}${
+                          shiftDays === null
+                            ? ""
+                            : shiftDays === 0
+                              ? "（与基线一致）"
+                              : shiftDays > 0
+                                ? `（晚 ${shiftDays} 天）`
+                                : `（提前 ${Math.abs(shiftDays)} 天）`
+                        }`}
+                        aria-hidden="true"
+                      />
+                    )}
                     <button
                       className={`timeline-bar ${item.status === "done" ? "done" : ""} ${
                         selectedId === item.id ? "selected" : ""
-                      } ${drag?.id === item.id ? "dragging" : ""}`}
+                      } ${drag?.id === item.id ? "dragging" : ""} ${critical ? "critical" : ""}`}
                       style={{
                         left: xFor(item.start) + shiftStart * pxPerDay,
                         width: barWidth,
-                        background: item.color ? `${item.color}cc` : "#4F86F7cc",
+                        background: item.color ? `${item.color}cc` : "rgba(var(--accent-rgb), 0.8)",
                         height: barHeightFor(row.level),
                         top: barTopFor(barHeightFor(row.level)),
                       }}
-                      title={`${item.title} · ${item.start} ~ ${item.end}（拖拽改期）`}
+                      title={`${item.title} · ${item.start} ~ ${item.end}${
+                        duration ? ` · 工期 ${duration} 个工作日` : ""
+                      }${float === null ? "" : ` · 浮动 ${float} 天${critical ? "（关键任务）" : ""}`}${
+                        shiftDays === null || shiftDays === 0
+                          ? ""
+                          : shiftDays > 0
+                            ? ` · 比基线晚 ${shiftDays} 天`
+                            : ` · 比基线早 ${Math.abs(shiftDays)} 天`
+                      }（拖拽改期）`}
                       onMouseDown={(event) => beginDrag(event, item, "move")}
                     >
                       <span

@@ -66,6 +66,7 @@ export interface Project {
   role?: string | null;
   node_count?: number | null;
   done_count?: number | null;
+  calendar?: WorkCalendar;
 }
 
 export interface GraphResponse {
@@ -147,3 +148,140 @@ export type BatchOp =
   | { op: "node.restore"; node_id: string }
   | { op: "edge.create"; edge: Record<string, unknown> }
   | { op: "edge.delete"; edge_id: string };
+
+/** 底部工作表标签：看板 / 文档 / 表格 */
+export type PageKind = "board" | "doc" | "sheet";
+
+export interface PageMeta {
+  id: string;
+  project_id: string;
+  kind: PageKind;
+  title: string;
+  sort_key: number;
+  updated_at: string;
+}
+
+export interface PageDetail extends PageMeta {
+  content: Record<string, unknown>;
+}
+
+export interface Comment {
+  id: string;
+  entity_type: "node" | "page";
+  entity_id: string;
+  author_id: string | null;
+  author_name: string;
+  body: string;
+  mentions: string[];
+  mention_names: string[];
+  created_at: string;
+}
+
+export interface AppNotification {
+  id: string;
+  project_id: string;
+  kind: "comment" | "mention" | "assign";
+  title: string;
+  body: string;
+  link: string;
+  entity_type: string;
+  entity_id: string | null;
+  read_at: string | null;
+  created_at: string;
+}
+
+export interface WorkbenchTask {
+  id: string;
+  project_id: string;
+  project_name: string;
+  title: string;
+  status: TaskStatus | null;
+  start_date: string | null;
+  end_date: string | null;
+  lane_title: string;
+  overdue: boolean;
+  due_soon: boolean;
+}
+
+export interface Workbench {
+  items: WorkbenchTask[];
+  overdue: number;
+  due_soon: number;
+  unscheduled: number;
+}
+
+export interface WorkCalendar {
+  workdays: number[];
+  holidays: string[];
+}
+
+export interface ScheduleItem {
+  node_id: string;
+  title: string;
+  duration: number;
+  es: string;
+  ef: string;
+  ls: string;
+  lf: string;
+  float: number;
+  critical: boolean;
+}
+
+export interface Schedule {
+  project_start: string;
+  project_end: string;
+  workdays: number;
+  items: ScheduleItem[];
+  critical_ids: string[];
+  scheduled: number;
+  unscheduled: number;
+}
+
+export interface BaselineMeta {
+  id: string;
+  project_id: string;
+  name: string;
+  created_by: string | null;
+  created_at: string;
+  count: number;
+}
+
+export interface BaselineItem {
+  node_id: string;
+  title: string;
+  start: string | null;
+  end: string | null;
+}
+
+export interface BaselineDetail {
+  id: string;
+  project_id: string;
+  name: string;
+  created_at: string;
+  items: BaselineItem[];
+}
+
+export interface SearchNodeHit {
+  id: string;
+  project_id: string;
+  project_name: string;
+  title: string;
+  node_type: NodeType;
+  status: TaskStatus | null;
+  start_date: string | null;
+}
+
+export interface SearchPageHit {
+  id: string;
+  project_id: string;
+  project_name: string;
+  kind: PageKind;
+  title: string;
+  snippet: string;
+}
+
+export interface SearchResult {
+  query: string;
+  nodes: SearchNodeHit[];
+  pages: SearchPageHit[];
+}

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import CommentPanel from "./CommentPanel";
 import type { Activity, Attachment, GraphEdge, GraphNode, Member } from "../types";
 
 interface Props {
@@ -341,6 +342,16 @@ export default function DetailDrawer({
           ))}
           {activities.length === 0 && <li className="muted">暂无记录</li>}
         </ul>
+      </div>
+
+      <div className="drawer-section">
+        <CommentPanel
+          entityType="node"
+          entityId={node.id}
+          members={members}
+          canEdit={canEdit}
+          compact
+        />
       </div>
 
       {canEdit && !isMilestone && (

@@ -16,6 +16,16 @@ class Settings(BaseSettings):
     rate_limit_enabled: bool = True
     login_rate_limit: int = 5
     api_rate_limit: int = 100
+    # 邮件通知（Outlook / Microsoft 365：smtp.office365.com:587 + STARTTLS）
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_user: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_starttls: bool = True
+    smtp_timeout: int = 15
+    # 邮件里链接用的站点地址
+    web_base_url: str = "http://127.0.0.1:8000"
     cors_origins: list[str] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
@@ -28,6 +38,11 @@ class Settings(BaseSettings):
     @property
     def database_url_sync(self) -> str:
         return self.database_url.replace("+asyncpg", "+psycopg2")
+
+    @property
+    def mail_enabled(self) -> bool:
+        """没配 SMTP 就只发站内通知，邮件静默跳过。"""
+        return bool(self.smtp_host and self.smtp_user and self.smtp_password)
 
 
 @lru_cache

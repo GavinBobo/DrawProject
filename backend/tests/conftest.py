@@ -50,7 +50,8 @@ async def _reset_database():
         await session.execute(
             text(
                 "TRUNCATE users, projects, project_members, nodes, edges, "
-                "main_paths, main_path_nodes, activities, attachments RESTART IDENTITY CASCADE"
+                "main_paths, main_path_nodes, activities, attachments, pages, share_links "
+                "RESTART IDENTITY CASCADE"
             )
         )
         await session.commit()

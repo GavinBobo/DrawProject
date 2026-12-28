@@ -9,9 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_user, require_project
 from app.db import get_session
 from app.errors import AppError, not_found
-from app.models import Project, ShareLink, User
+from app.models import Page, Project, ShareLink, User
 from app.schemas import (
     EdgeOut,
+    PageMeta,
+    PageOut,
     ShareLinkCreate,
     ShareLinkOut,
     SharedGraphOut,
@@ -137,3 +139,28 @@ async def shared_timeline(
         start = start.replace(month=1, day=1)
         end = end.replace(month=12, day=31)
     return build_timeline(nodes, granularity, start, end)
+
+
+@router.get("/share/{token}/pages", response_model=list[PageMeta])
+async def shared_pages(token: str, session: AsyncSession = Depends(get_session)) -> list[PageMeta]:
+    """只读分享页也要能切标签页，所以这里给一份页面清单（不含正文）。"""
+    _, project = await _resolve(token, session)
+    rows = (
+        await session.execute(
+            select(Page)
+            .where(Page.project_id == project.id)
+            .order_by(Page.sort_key.asc(), Page.created_at.asc())
+        )
+    ).scalars().all()
+    return [PageMeta.model_validate(row) for row in rows]
+
+
+@router.get("/share/{token}/pages/{page_id}", response_model=PageOut)
+async def shared_page(
+    token: str, page_id: UUID, session: AsyncSession = Depends(get_session)
+) -> PageOut:
+    _, project = await _resolve(token, session)
+    page = await session.get(Page, page_id)
+    if page is None or page.project_id != project.id:
+        raise not_found("页面不存在")
+    return PageOut.model_validate(page)

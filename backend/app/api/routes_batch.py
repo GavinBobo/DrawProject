@@ -3,7 +3,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.deps import get_current_user, require_project
+from app.api.deps import base_version, ensure_version, get_current_user, require_project
 from app.db import get_session
 from app.errors import invalid
 from app.models import User
@@ -19,8 +19,10 @@ async def batch_ops(
     payload: BatchIn,
     user: User = Depends(get_current_user),
     session: AsyncSession = Depends(get_session),
+    base: int | None = Depends(base_version),
 ) -> BatchOut:
     project, _ = await require_project(session, project_id, user, "editor")
+    ensure_version(project, base)
     applied = 0
     for op in payload.ops:
         kind = op.op

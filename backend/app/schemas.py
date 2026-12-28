@@ -53,6 +53,7 @@ class ProjectUpdate(BaseModel):
     start_date: date | None = None
     end_date: date | None = None
     timezone: str | None = None
+    calendar: dict[str, Any] | None = None
 
 
 class ProjectOut(ORMOut):
@@ -68,6 +69,7 @@ class ProjectOut(ORMOut):
     created_at: datetime
     role: str | None = None
     node_count: int | None = None
+    calendar: dict[str, Any] = {}
     done_count: int | None = None
 
 
@@ -306,3 +308,161 @@ class AttachmentOut(BaseModel):
     uploaded_by: UUID | None
     uploaded_by_name: str | None = None
     created_at: datetime
+
+
+PageKind = Literal["board", "doc", "sheet"]
+
+
+class PageCreate(BaseModel):
+    kind: PageKind
+    title: str = Field(min_length=1, max_length=120)
+
+
+class PageUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    content: dict[str, Any] | None = None
+    sort_key: int | None = None
+
+
+class PageReorder(BaseModel):
+    """按给定顺序重排标签页，只用于非看板页。"""
+
+    page_ids: list[UUID]
+
+
+class PageMeta(ORMOut):
+    """列表用：不带 content，避免把整份文档/表格拉下来。"""
+
+    id: UUID
+    project_id: UUID
+    kind: PageKind
+    title: str
+    sort_key: int
+    updated_at: datetime
+
+
+class PageOut(PageMeta):
+    content: dict[str, Any] = {}
+
+
+class CommentIn(BaseModel):
+    body: str = Field(min_length=1, max_length=4000)
+    mention_user_ids: list[UUID] = []
+
+
+class CommentOut(BaseModel):
+    id: UUID
+    entity_type: Literal["node", "page"]
+    entity_id: UUID
+    author_id: UUID | None
+    author_name: str
+    body: str
+    mentions: list[UUID]
+    mention_names: list[str] = []
+    created_at: datetime
+
+
+class NotificationOut(ORMOut):
+    id: UUID
+    project_id: UUID
+    kind: Literal["comment", "mention", "assign"]
+    title: str
+    body: str
+    link: str
+    entity_type: str
+    entity_id: UUID | None
+    read_at: datetime | None
+    created_at: datetime
+
+
+class NotificationRead(BaseModel):
+    ids: list[UUID] = []
+    all: bool = False
+
+
+class WorkbenchTask(BaseModel):
+    id: UUID
+    project_id: UUID
+    project_name: str
+    title: str
+    status: Status | None
+    start_date: date | None
+    end_date: date | None
+    lane_title: str
+    overdue: bool
+    due_soon: bool
+
+
+class WorkbenchOut(BaseModel):
+    items: list[WorkbenchTask]
+    overdue: int
+    due_soon: int
+    unscheduled: int
+
+
+class ScheduleItem(BaseModel):
+    node_id: UUID
+    title: str
+    duration: int
+    es: date
+    ef: date
+    ls: date
+    lf: date
+    float: int
+    critical: bool
+
+
+class ScheduleOut(BaseModel):
+    project_start: date
+    project_end: date
+    workdays: int
+    items: list[ScheduleItem]
+    critical_ids: list[str]
+    scheduled: int
+    unscheduled: int
+
+
+class BaselineCreate(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+
+
+class BaselineMeta(ORMOut):
+    id: UUID
+    project_id: UUID
+    name: str
+    created_by: UUID | None
+    created_at: datetime
+    count: int = 0
+
+
+class BaselineOut(BaseModel):
+    id: UUID
+    project_id: UUID
+    name: str
+    created_at: datetime
+    items: list[dict[str, Any]]
+
+
+class SearchNodeHit(BaseModel):
+    id: UUID
+    project_id: UUID
+    project_name: str
+    title: str
+    node_type: Literal["milestone", "lane", "task"]
+    status: Status | None = None
+    start_date: date | None = None
+
+
+class SearchPageHit(BaseModel):
+    id: UUID
+    project_id: UUID
+    project_name: str
+    kind: PageKind
+    title: str
+    snippet: str = ""
+
+
+class SearchOut(BaseModel):
+    query: str
+    nodes: list[SearchNodeHit]
+    pages: list[SearchPageHit]

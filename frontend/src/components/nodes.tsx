@@ -98,7 +98,7 @@ function LaneNodeBase({ data, id }: NodeProps<PFNode>) {
           >
             {collapsed ? "▸" : "▾"}
           </button>
-          <span className="lane-dot" style={{ background: node.color || "#4F86F7" }} />
+          <span className="lane-dot" style={{ background: node.color || "var(--accent)" }} />
           {editing ? (
             <input
               className="lane-title-input"
@@ -190,7 +190,7 @@ function TaskNodeBase({ data, id }: NodeProps<PFNode>) {
   return (
     <div
       className={`task status-${status} ${data.dimmed ? "dimmed" : ""} ${data.highlight ? "hl" : ""}`}
-      style={{ borderLeftColor: node.color || "#4F86F7" }}
+      style={{ borderLeftColor: node.color || "var(--accent)" }}
     >
       <Handle type="target" position={Position.Left} id="t" className="pfb-handle" />
       <div className="task-title">{node.title}</div>

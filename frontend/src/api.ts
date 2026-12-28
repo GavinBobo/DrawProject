@@ -1,16 +1,34 @@
 import type {
+  AppNotification,
   Activity,
   Attachment,
+  BaselineDetail,
+  BaselineMeta,
   BatchOp,
+  Comment,
   GraphResponse,
   Member,
+  PageDetail,
+  PageKind,
+  PageMeta,
   Project,
+  Schedule,
+  SearchResult,
   TimelineResponse,
   User,
+  WorkCalendar,
+  Workbench,
 } from "./types";
 
 const BASE = "/api/v1";
 const TOKEN_KEY = "pfb_token";
+
+/** 当前客户端读到的项目图版本；写操作自动带上，服务端据此判断被别人改过 */
+let baseVersionHint: number | null = null;
+
+export function setBaseVersion(version: number | null) {
+  baseVersionHint = version;
+}
 
 export class ApiError extends Error {
   code: string;
@@ -36,6 +54,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
+  const method = (init.method ?? "GET").toUpperCase();
+  if (baseVersionHint != null && method !== "GET") {
+    headers["X-PFB-Base-Version"] = String(baseVersionHint);
+  }
 
   const response = await fetch(`${BASE}${path}`, { ...init, headers: { ...headers, ...(init.headers || {}) } });
   if (response.status === 401) {
@@ -251,4 +273,96 @@ export const api = {
 
   deleteAttachment: (attachmentId: string) =>
     request(`/attachments/${attachmentId}`, { method: "DELETE" }),
+
+  /* ---------- 工作表标签（看板 / 文档 / 表格） ---------- */
+  listPages: (projectId: string) => request<PageMeta[]>(`/projects/${projectId}/pages`),
+
+  createPage: (projectId: string, kind: PageKind, title: string) =>
+    request<PageDetail>(`/projects/${projectId}/pages`, {
+      method: "POST",
+      body: JSON.stringify({ kind, title }),
+    }),
+
+  getPage: (pageId: string) => request<PageDetail>(`/pages/${pageId}`),
+
+  updatePage: (
+    pageId: string,
+    patch: { title?: string; content?: Record<string, unknown>; sort_key?: number },
+  ) =>
+    request<PageDetail>(`/pages/${pageId}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    }),
+
+  reorderPages: (projectId: string, pageIds: string[]) =>
+    request<PageMeta[]>(`/projects/${projectId}/pages/reorder`, {
+      method: "POST",
+      body: JSON.stringify({ page_ids: pageIds }),
+    }),
+
+  deletePage: (pageId: string) => request<void>(`/pages/${pageId}`, { method: "DELETE" }),
+
+  getSharedPages: (token: string) => publicRequest<PageMeta[]>(`/share/${token}/pages`),
+
+  getSharedPage: (token: string, pageId: string) =>
+    publicRequest<PageDetail>(`/share/${token}/pages/${pageId}`),
+
+  getProject: (projectId: string) => request<Project>(`/projects/${projectId}`),
+
+  /* ---------- 评论 / 通知 / 工作台 ---------- */
+  listNodeComments: (nodeId: string) => request<Comment[]>(`/nodes/${nodeId}/comments`),
+
+  createNodeComment: (nodeId: string, body: string, mentionUserIds: string[]) =>
+    request<Comment>(`/nodes/${nodeId}/comments`, {
+      method: "POST",
+      body: JSON.stringify({ body, mention_user_ids: mentionUserIds }),
+    }),
+
+  listPageComments: (pageId: string) => request<Comment[]>(`/pages/${pageId}/comments`),
+
+  createPageComment: (pageId: string, body: string, mentionUserIds: string[]) =>
+    request<Comment>(`/pages/${pageId}/comments`, {
+      method: "POST",
+      body: JSON.stringify({ body, mention_user_ids: mentionUserIds }),
+    }),
+
+  deleteComment: (commentId: string) =>
+    request<void>(`/comments/${commentId}`, { method: "DELETE" }),
+
+  notifications: (unreadOnly = false) =>
+    request<AppNotification[]>(`/notifications?unread_only=${unreadOnly ? "true" : "false"}`),
+
+  readNotifications: (payload: { ids?: string[]; all?: boolean }) =>
+    request<void>("/notifications/read", { method: "POST", body: JSON.stringify(payload) }),
+
+  workbench: () => request<Workbench>("/me/workbench"),
+
+  /* ---------- 排期：工作日历 / 关键路径 / 基线 ---------- */
+  getSchedule: (projectId: string) => request<Schedule>(`/projects/${projectId}/schedule`),
+
+  getCalendar: (projectId: string) =>
+    request<{ calendar: WorkCalendar }>(`/projects/${projectId}/calendar`),
+
+  updateCalendar: (projectId: string, calendar: WorkCalendar) =>
+    request<{ calendar: WorkCalendar }>(`/projects/${projectId}/calendar`, {
+      method: "PATCH",
+      body: JSON.stringify(calendar),
+    }),
+
+  listBaselines: (projectId: string) =>
+    request<BaselineMeta[]>(`/projects/${projectId}/baselines`),
+
+  createBaseline: (projectId: string, name?: string) =>
+    request<BaselineMeta>(`/projects/${projectId}/baselines`, {
+      method: "POST",
+      body: JSON.stringify({ name: name ?? null }),
+    }),
+
+  getBaseline: (projectId: string, baselineId: string) =>
+    request<BaselineDetail>(`/projects/${projectId}/baselines/${baselineId}`),
+
+  deleteBaseline: (projectId: string, baselineId: string) =>
+    request<void>(`/projects/${projectId}/baselines/${baselineId}`, { method: "DELETE" }),
+
+  search: (q: string) => request<SearchResult>(`/search?q=${encodeURIComponent(q)}`),
 };
